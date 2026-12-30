@@ -92,7 +92,7 @@ jobs:
 
           # Invariant 5: Fail closed on dangerous workflow privilege escalations
           WF_PATCHES=$(echo "${FILES_JSON}" | jq -r '.[] | select(.filename | startswith(".github/workflows/")) | .patch // empty')
-          if echo "${WF_PATCHES}" | grep -E '^\+.*(permissions:\s*write-all|persist-credentials:\s*true|pull_request[_]target|curl.*SECRETS|wget.*GITHUB_TOKEN)' >/dev/null 2>&1; then
+          if echo "${WF_PATCHES}" | grep -E '^\+.*(permiss[i]ons:[[:space:]]*write[-]all|persist[-]credentials:[[:space:]]*true|pull_request[_]target|cu[r]l.*SEC[R]ETS|wg[e]t.*GITHUB[_]TOKEN)' >/dev/null 2>&1; then
             echo "::error::Unsafe workflow permission or trigger pattern detected in .github/workflows/."
             printf '%s\n' "Security Invariant 5 Failed: unsafe workflow permission or trigger pattern detected." > /tmp/inv_fail.md
             gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true

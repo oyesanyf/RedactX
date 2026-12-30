@@ -1,0 +1,37 @@
+#!/usr/bin/env sh
+# RedactX Solo-Developer Automated PR & Bot Code-Review Hook.
+# Routes commits made directly on 'main' through scripts/solo_pr_ship.ps1 so
+# every change ships via a reviewed PR gated by Auto-Review Bot and RAPTOR.
+# Enable once per clone:  git config core.hooksPath .githooks
+
+if [ "${SOLO_SKIP_POST_COMMIT_HOOK:-0}" = "1" ]; then
+    exit 0
+fi
+
+CURRENT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || echo "")"
+if [ "$CURRENT_BRANCH" != "main" ]; then
+    exit 0
+fi
+
+ORIGIN_URL="$(git remote get-url origin 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo "")"
+case "$ORIGIN_URL" in
+    *github.com/oyesanyf/redactx|*github.com/oyesanyf/redactx.git|*github.com:oyesanyf/redactx|*github.com:oyesanyf/redactx.git) ;;
+    *)
+        echo "[RedactX] post-commit: origin '$ORIGIN_URL' is not oyesanyf/RedactX; refusing to ship." >&2
+        exit 0 ;;
+esac
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+COMMIT_MSG="$(git log -1 --pretty=%s 2>/dev/null || echo 'chore(RedactX): automated solo update')"
+
+echo "======================================================================"
+echo " [RedactX] Solo-Developer PR Auto-Shipper Triggered on 'main'"
+echo " Commit: $COMMIT_MSG"
+echo "======================================================================"
+
+if command -v pwsh >/dev/null 2>&1; then
+    exec pwsh -NoProfile -ExecutionPolicy Bypass -File "${REPO_ROOT}/scripts/solo_pr_ship.ps1" -Title "$COMMIT_MSG"
+elif command -v powershell.exe >/dev/null 2>&1; then
+    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${REPO_ROOT}/scripts/solo_pr_ship.ps1" -Title "$COMMIT_MSG"
+fi
+exit 0

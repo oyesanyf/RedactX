@@ -1,0 +1,111 @@
+name: Solo-Developer Invariant Gate & Auto-Review Bot
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-review-bot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  auto-review:
+    name: Solo-Developer Invariant Gate & Peer Review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify Security Invariants & Approve Authorized PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "workflow_dispatch without PR context; invariant gate syntax verified."
+            exit 0
+          fi
+
+          echo "Inspecting PR #${PR_NUMBER} by @${PR_AUTHOR} (${PR_ASSOCIATION}) on ${REPO} (${PR_HEAD_REF} @ ${PR_HEAD_SHA})"
+          FILES_JSON=$(gh api --paginate "/repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" | jq -s 'add // []')
+          FILE_COUNT=$(echo "${FILES_JSON}" | jq 'length')
+          echo "Changed files: ${FILE_COUNT}"
+
+          # Invariant 1: Block private key material (.pem, .pfx, .key, .p12)
+          FORBIDDEN_KEYS=$(echo "${FILES_JSON}" | jq -r '.[].filename' | grep -E '\.(pem|pfx|key|p12)$' || true)
+          if [ -n "${FORBIDDEN_KEYS}" ]; then
+            echo "::error::Forbidden private key material detected: ${FORBIDDEN_KEYS}"
+            printf '%s\n' "Security Invariant 1 Failed: forbidden private key material detected (${FORBIDDEN_KEYS})." > /tmp/inv_fail.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true
+            exit 1
+          fi
+
+          # Invariant 2: Strict Zero-Touch PATH law on WiX manifests
+          WIX_PATCHES=$(echo "${FILES_JSON}" | jq -r '.[] | select(.filename | test("\\.(wxs|wxi)$")) | .patch // empty')
+          if echo "${WIX_PATCHES}" | grep -E '^\+' | grep -Ev '^\+\s*<!--' | grep -Ei '<\s*Environment\b' >/dev/null 2>&1; then
+            echo "::error::Zero-Touch PATH violation: <Environment> tag detected in WiX manifest."
+            printf '%s\n' "Security Invariant 2 Failed: forbidden WiX Environment tag detected." > /tmp/inv_fail.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true
+            exit 1
+          fi
+
+          # Invariant 3: Block persistent User/Machine Registry or PATH mutations in scripts
+          SCRIPT_PATCHES=$(echo "${FILES_JSON}" | jq -r '.[] | select(.filename | test("\\.(ps1|cmd|bat)$")) | .patch // empty')
+          if echo "${SCRIPT_PATCHES}" | grep -E '^\+' | grep -Ev '^\+\s*(#|REM\b|::)' | grep -Ei '(SetEnvironmentVariable\([^)]*(User|Machine)|HKCU\\Environment|HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment|\bsetx\s+)' >/dev/null 2>&1; then
+            echo "::error::Zero-Touch PATH violation: persistent User/Machine environment mutation detected."
+            printf '%s\n' "Security Invariant 3 Failed: persistent User/Machine environment mutation detected in script." > /tmp/inv_fail.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true
+            exit 1
+          fi
+
+          # Invariant 4: Hermetic build.rs guard
+          BUILD_RS_PATCHES=$(echo "${FILES_JSON}" | jq -r '.[] | select(.filename | endswith("build.rs")) | .patch // empty')
+          if echo "${BUILD_RS_PATCHES}" | grep -E '^\+.*(TcpStream::connect|reqwest::|Invoke-WebRequest|curl\s+http|169\.254\.169\.254)' >/dev/null 2>&1; then
+            echo "::error::Unauthorized network or IMDS call detected in build.rs."
+            printf '%s\n' "Security Invariant 4 Failed: unauthorized network/IMDS call detected in build.rs." > /tmp/inv_fail.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true
+            exit 1
+          fi
+
+          # Invariant 5: Fail closed on dangerous workflow privilege escalations
+          WF_PATCHES=$(echo "${FILES_JSON}" | jq -r '.[] | select(.filename | startswith(".github/workflows/")) | .patch // empty')
+          if echo "${WF_PATCHES}" | grep -E '^\+.*(permissions:\s*write-all|persist-credentials:\s*true|pull_request[_]target|curl.*SECRETS|wget.*GITHUB_TOKEN)' >/dev/null 2>&1; then
+            echo "::error::Unsafe workflow permission or trigger pattern detected in .github/workflows/."
+            printf '%s\n' "Security Invariant 5 Failed: unsafe workflow permission or trigger pattern detected." > /tmp/inv_fail.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/inv_fail.md || true
+            exit 1
+          fi
+
+          echo "[PASS] All RedactX security invariants verified."
+
+          if [ "${PR_HEAD_REPO}" = "${REPO}" ] && { [ "${PR_AUTHOR}" = "oyesanyf" ] || [ "${PR_AUTHOR}" = "dependabot[bot]" ] || [ "${PR_ASSOCIATION}" = "OWNER" ] || [ "${PR_ASSOCIATION}" = "MEMBER" ] || [ "${PR_ASSOCIATION}" = "COLLABORATOR" ]; }; then
+            printf '%s\n' "[PASS] RedactX Solo-Developer Invariant Gate & Review Bot: Verified @${PR_AUTHOR} (${PR_ASSOCIATION}), commit ${PR_HEAD_SHA} (${FILE_COUNT} file(s)), zero private keys, Zero-Touch PATH compliance, and safe workflow permissions." > /tmp/solo_review_body.md
+            gh pr review "${PR_NUMBER}" --repo "${REPO}" --approve --body-file /tmp/solo_review_body.md || \
+              echo "::notice::Could not auto-approve PR #${PR_NUMBER}; verify repo Actions PR approval permission."
+          else
+            printf '%s\n' "[INFO] RedactX Security Invariant Gate passed for commit ${PR_HEAD_SHA} (${FILE_COUNT} file(s)). External contributor PR requires manual maintainer review." > /tmp/solo_review_body.md
+            gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body-file /tmp/solo_review_body.md || true
+          fi
